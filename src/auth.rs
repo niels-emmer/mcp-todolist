@@ -195,6 +195,11 @@ pub fn ensure_bootstrap(db: &Db) -> Result<Option<String>> {
     if db.get_meta("bootstrap_password_hash")?.is_some() {
         return Ok(None);
     }
+    // Consumed: a restart must not silently re-arm the bootstrap. Only
+    // `rotate-bootstrap` re-arms it.
+    if db.get_meta("bootstrap_consumed_at")?.is_some() {
+        return Ok(None);
+    }
     let pw = generate_bootstrap_password();
     db.set_meta("bootstrap_password_hash", &hash_token(&pw))?;
     Ok(Some(pw))
@@ -204,15 +209,22 @@ pub fn ensure_bootstrap(db: &Db) -> Result<Option<String>> {
 pub fn rotate_bootstrap(db: &Db) -> Result<String> {
     let pw = generate_bootstrap_password();
     db.set_meta("bootstrap_password_hash", &hash_token(&pw))?;
+    db.with(|c| {
+        c.execute("DELETE FROM meta WHERE key = 'bootstrap_consumed_at'", [])?;
+        Ok(())
+    })?;
     Ok(pw)
 }
 
 /// Consume the bootstrap password after a successful `register_agent`.
 ///
 /// The bootstrap credential is one-shot: once an agent has registered, the
-/// password is cleared so it cannot mint further tokens. The operator can
-/// re-arm it with `rotate-bootstrap`.
+/// password is cleared and a `bootstrap_consumed_at` marker is written so a
+/// restart does not silently re-arm it. The operator can re-arm it with
+/// `rotate-bootstrap`.
 pub fn consume_bootstrap(db: &Db) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    db.set_meta("bootstrap_consumed_at", &now)?;
     db.with(|c| {
         c.execute("DELETE FROM meta WHERE key = 'bootstrap_password_hash'", [])?;
         Ok(())

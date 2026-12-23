@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-23
+
+### Fixed
+
+- A consumed bootstrap password was silently re-armed on the next restart:
+  `consume_bootstrap` deleted the stored hash, and `ensure_bootstrap` treated
+  the missing key as first run. A `bootstrap_consumed_at` marker is now
+  written on consumption, so only `rotate-bootstrap` re-arms it.
+
 ## [0.1.1] — 2026-12-23
 
 ### Added

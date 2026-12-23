@@ -230,3 +230,18 @@ fn validation_rejects_bad_input() {
     assert!(db.create_list(a, "x", "bogus").unwrap().is_err());
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn consumed_bootstrap_is_not_rearmed_by_restart() {
+    let (db, path) = temp_db();
+    let pw = auth::ensure_bootstrap(&db).unwrap().unwrap();
+    auth::consume_bootstrap(&db).unwrap();
+    // A restart (new process, same DB) must not hand out a fresh password.
+    assert!(auth::ensure_bootstrap(&db).unwrap().is_none());
+    assert_eq!(auth::authenticate(&db, &pw).unwrap(), auth::Auth::Invalid);
+
+    // rotate-bootstrap is the only way to re-arm it.
+    let pw2 = auth::rotate_bootstrap(&db).unwrap();
+    assert_eq!(auth::authenticate(&db, &pw2).unwrap(), auth::Auth::Bootstrap);
+    let _ = std::fs::remove_file(&path);
+}
