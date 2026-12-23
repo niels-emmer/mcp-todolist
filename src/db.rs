@@ -75,7 +75,10 @@ impl Db {
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let conn = self.conn.lock().unwrap();
+        // A poisoned mutex means a previous holder panicked mid-query. Recover
+        // the guard rather than panicking the whole server (release builds
+        // abort on panic).
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         f(&conn)
     }
 

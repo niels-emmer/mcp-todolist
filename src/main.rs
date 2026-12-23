@@ -66,10 +66,13 @@ async fn main() -> Result<()> {
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => serve(cfg, db).await,
         Command::ListAgents => {
-            for (id, name, created, revoked) in auth::list_agents(&db)? {
+            for a in auth::list_agents(&db)? {
                 println!(
-                    "{id}\t{name}\tcreated={created}\t{}",
-                    match revoked {
+                    "{}\t{}\tcreated={}\t{}",
+                    a.id,
+                    a.name,
+                    a.created_at,
+                    match a.revoked_at {
                         Some(r) => format!("revoked={r}"),
                         None => "active".into(),
                     }
@@ -100,6 +103,11 @@ async fn main() -> Result<()> {
         }
         Command::Health => {
             let addr = cfg.bind;
+            let host_header = cfg
+                .allowed_hosts
+                .first()
+                .cloned()
+                .unwrap_or_else(|| addr.to_string());
             let ok = tokio::task::spawn_blocking(move || {
                 use std::io::{Read, Write};
                 let host = addr.ip().to_string();
@@ -109,7 +117,9 @@ async fn main() -> Result<()> {
                     Err(_) => return false,
                 };
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-                let req = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+                let req = format!(
+                    "GET /health HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n"
+                );
                 if stream.write_all(req.as_bytes()).is_err() {
                     return false;
                 }
@@ -167,6 +177,7 @@ async fn serve(cfg: Config, db: Db) -> Result<()> {
         .route("/health", get(health))
         .route("/mcp", axum::routing::any(mcp_handler))
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state((state, service));
 
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
@@ -182,6 +193,28 @@ async fn serve(cfg: Config, db: Db) -> Result<()> {
 
 async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))
+}
+
+/// Baseline security headers for every response.
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        axum::http::header::X_FRAME_OPTIONS,
+        axum::http::HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        axum::http::header::REFERRER_POLICY,
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
+    resp
 }
 
 async fn shutdown_signal() {
@@ -214,7 +247,9 @@ async fn mcp_handler(
     let auth = match auth::authenticate(&state.db, &token) {
         Ok(a) => a,
         Err(e) => {
-            tracing::error!("auth error: {e}");
+            // Client-triggerable path: log at warn, not error, and do not
+            // echo the internal error to the caller.
+            tracing::warn!("auth lookup failed: {e}");
             return (StatusCode::INTERNAL_SERVER_ERROR, "auth error").into_response();
         }
     };
@@ -240,13 +275,21 @@ async fn mcp_handler(
     }
 }
 
+/// Resolve the client IP for rate limiting.
+///
+/// `X-Forwarded-For` is client-controlled: a client can send any value it
+/// likes, and a proxy appends the real peer to the *end* of the list. Taking
+/// the first entry (the old behaviour) let an attacker rotate the header to
+/// bypass the per-IP limiter. We take the **last** entry instead — the one
+/// appended by the trusted proxy — and fall back to the socket peer when the
+/// header is absent or malformed.
 fn client_ip(headers: &HeaderMap, addr: SocketAddr, trust_proxy: bool) -> String {
     if trust_proxy {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next() {
-                let first = first.trim();
-                if !first.is_empty() {
-                    return first.to_string();
+            if let Some(last) = xff.rsplit(',').next() {
+                let last = last.trim();
+                if !last.is_empty() {
+                    return last.to_string();
                 }
             }
         }

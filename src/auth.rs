@@ -38,6 +38,11 @@ pub fn generate_token() -> String {
     format!("todo_{b64}")
 }
 
+/// SHA-256 of a credential, hex-encoded.
+///
+/// Used for both agent tokens and the bootstrap password. This is safe for
+/// high-entropy random secrets (256-bit tokens); it is **not** a password
+/// hash and must not be reused for user-chosen passwords.
 pub fn hash_token(token: &str) -> String {
     let mut h = Sha256::new();
     h.update(token.as_bytes());
@@ -73,9 +78,14 @@ pub struct RateLimiter {
 
 impl RateLimiter {
     pub fn new(limit: u32) -> Self {
+        Self::with_window(limit, Duration::from_secs(60))
+    }
+
+    /// Construct a limiter with an explicit window (used by tests).
+    pub fn with_window(limit: u32, window: Duration) -> Self {
         Self {
             limit,
-            window: Duration::from_secs(60),
+            window,
             failures: Mutex::new(HashMap::new()),
         }
     }
@@ -112,9 +122,9 @@ pub fn authenticate(db: &Db, token: &str) -> Result<Auth> {
     if token.is_empty() {
         return Ok(Auth::Invalid);
     }
-    // Bootstrap password check (constant-time-ish via hash comparison).
-    if let Some(bootstrap) = db.get_meta("bootstrap_password")? {
-        if constant_time_eq(token.as_bytes(), bootstrap.as_bytes()) {
+    // Bootstrap password is stored as a SHA-256 hash, like agent tokens.
+    if let Some(bootstrap_hash) = db.get_meta("bootstrap_password_hash")? {
+        if constant_time_eq(hash_token(token).as_bytes(), bootstrap_hash.as_bytes()) {
             return Ok(Auth::Bootstrap);
         }
     }
@@ -133,6 +143,10 @@ pub fn authenticate(db: &Db, token: &str) -> Result<Auth> {
     })
 }
 
+/// Compare two byte strings without short-circuiting on the first mismatch.
+///
+/// Length is compared first (a length mismatch is not secret here: both
+/// sides are fixed-shape hashes), then every byte is folded into `diff`.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -174,29 +188,59 @@ pub fn register_agent(db: &Db, name: &str) -> Result<Result<(i64, String), Strin
 }
 
 /// Ensure a bootstrap password exists; generate and return it on first run.
+///
+/// Only the SHA-256 hash is persisted; the plaintext is returned once so the
+/// operator can hand it to an agent.
 pub fn ensure_bootstrap(db: &Db) -> Result<Option<String>> {
-    if db.get_meta("bootstrap_password")?.is_some() {
+    if db.get_meta("bootstrap_password_hash")?.is_some() {
         return Ok(None);
     }
     let pw = generate_bootstrap_password();
-    db.set_meta("bootstrap_password", &pw)?;
+    db.set_meta("bootstrap_password_hash", &hash_token(&pw))?;
     Ok(Some(pw))
 }
 
 /// Rotate the bootstrap password, returning the new one.
 pub fn rotate_bootstrap(db: &Db) -> Result<String> {
     let pw = generate_bootstrap_password();
-    db.set_meta("bootstrap_password", &pw)?;
+    db.set_meta("bootstrap_password_hash", &hash_token(&pw))?;
     Ok(pw)
 }
 
-/// List agents (id, name, created_at, revoked_at).
-pub fn list_agents(db: &Db) -> Result<Vec<(i64, String, String, Option<String>)>> {
+/// Consume the bootstrap password after a successful `register_agent`.
+///
+/// The bootstrap credential is one-shot: once an agent has registered, the
+/// password is cleared so it cannot mint further tokens. The operator can
+/// re-arm it with `rotate-bootstrap`.
+pub fn consume_bootstrap(db: &Db) -> Result<()> {
+    db.with(|c| {
+        c.execute("DELETE FROM meta WHERE key = 'bootstrap_password_hash'", [])?;
+        Ok(())
+    })
+}
+
+/// A registered agent row.
+pub struct AgentRow {
+    pub id: i64,
+    pub name: String,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+}
+
+/// List agents.
+pub fn list_agents(db: &Db) -> Result<Vec<AgentRow>> {
     db.with(|c| {
         let mut stmt =
             c.prepare("SELECT id, name, created_at, revoked_at FROM agents ORDER BY id")?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .query_map([], |r| {
+                Ok(AgentRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    created_at: r.get(2)?,
+                    revoked_at: r.get(3)?,
+                })
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     })

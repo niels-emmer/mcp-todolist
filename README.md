@@ -16,8 +16,9 @@ container. LAN-only by default; optionally reachable through a reverse proxy.
 - **Items** with title, notes, `due_at` (RFC3339), priority
   (`none|low|medium|high`), status (`open|done`), and free-form tags
   (filterable, replace-all on update).
-- **Discovery**: `tools/list` works before auth; a `help` tool and the
-  `todo://guide` MCP resource explain the workflow.
+- **Discovery**: every `/mcp` request requires a bearer token (including
+  `tools/list`); a `help` tool and the `todo://guide` MCP resource explain the
+  workflow.
 - **Security**: bearer-token auth on every request, SHA-256-hashed tokens,
   per-IP rate limiting on auth failures, request body limit, no secrets in
   logs, non-root container.
@@ -41,6 +42,9 @@ cargo run --release -- serve          # DB_PATH defaults to /data/todo.db
 DB_PATH=./todo.db BIND_ADDR=127.0.0.1:8080 cargo run --release -- serve
 ```
 
+`DB_PATH`'s parent directory is created if missing; if it cannot be created
+the server fails to open the database with a clear error.
+
 ## Configuration
 
 | Env var | Default | Meaning |
@@ -48,8 +52,8 @@ DB_PATH=./todo.db BIND_ADDR=127.0.0.1:8080 cargo run --release -- serve
 | `BIND_ADDR` | `0.0.0.0:8080` | Listen address. Use `127.0.0.1:8080` for loopback-only. |
 | `DB_PATH` | `/data/todo.db` | SQLite database file. |
 | `TRUST_PROXY` | `false` | Honour `X-Forwarded-For` (only behind a trusted proxy). |
-| `ALLOWED_HOSTS` | *(empty)* | Comma-separated allowed `Host` headers. Empty accepts any. |
-| `AUTH_FAIL_LIMIT` | `10` | Auth failures per IP per minute before `429`. |
+| `ALLOWED_HOSTS` | bind address + loopback | Comma-separated allowed `Host` headers. Set explicitly when behind a proxy. |
+| `AUTH_FAIL_LIMIT` | `10` | Auth failures per IP per minute before `429`. In-memory: a restart resets it, and it is per-process. |
 
 ## Exposing behind a proxy
 

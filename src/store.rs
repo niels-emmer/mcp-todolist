@@ -35,6 +35,27 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+/// A new item to insert.
+pub struct NewItem<'a> {
+    pub title: &'a str,
+    pub notes: Option<&'a str>,
+    pub due_at: Option<&'a str>,
+    pub priority: &'a str,
+    pub tags: &'a [String],
+}
+
+/// A partial update to an item. `None` leaves a field unchanged; for the
+/// nullable fields, `Some(None)` clears it.
+#[derive(Default)]
+pub struct ItemPatch<'a> {
+    pub title: Option<&'a str>,
+    pub notes: Option<Option<&'a str>>,
+    pub due_at: Option<Option<&'a str>>,
+    pub priority: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub tags: Option<&'a [String]>,
+}
+
 fn normalize_tags(tags: &[String]) -> Vec<String> {
     let mut out: Vec<String> = tags
         .iter()
@@ -166,15 +187,19 @@ impl Db {
 
     pub fn add_item(
         &self,
+        agent_id: i64,
         list_id: i64,
-        title: &str,
-        notes: Option<&str>,
-        due_at: Option<&str>,
-        priority: &str,
-        tags: &[String],
+        new: NewItem<'_>,
     ) -> Result<Result<i64, String>> {
+        let NewItem {
+            title,
+            notes,
+            due_at,
+            priority,
+            tags,
+        } = new;
         let title = title.trim();
-        if title.is_empty() || title.len() > 500 {
+        if title.is_empty() || title.chars().count() > 500 {
             return Ok(Err("title must be 1-500 characters".into()));
         }
         if !valid_priority(priority) {
@@ -190,22 +215,42 @@ impl Db {
         let ts = now();
         let tags = normalize_tags(tags);
         let res = self.with(|c| {
-            c.execute(
+            // Ownership is enforced here, not by the caller: a list must exist
+            // and be owned by this agent before an item can be added.
+            let owner: Option<i64> = c
+                .query_row(
+                    "SELECT owner_id FROM lists WHERE id = ?1",
+                    params![list_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match owner {
+                None => return Ok(Err("list not found".to_string())),
+                Some(o) if o != agent_id => {
+                    return Ok(Err(
+                        "list is public but owned by another agent; read-only for you".to_string(),
+                    ))
+                }
+                Some(_) => {}
+            }
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO items(list_id, title, notes, due_at, priority, status, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?6)",
                 params![list_id, title, notes, due_at, priority, ts],
             )?;
-            let id = c.last_insert_rowid();
+            let id = tx.last_insert_rowid();
             for t in &tags {
-                c.execute(
+                tx.execute(
                     "INSERT OR IGNORE INTO item_tags(item_id, tag) VALUES (?1, ?2)",
                     params![id, t],
                 )?;
             }
-            c.execute(
+            tx.execute(
                 "UPDATE lists SET updated_at = ?1 WHERE id = ?2",
                 params![ts, list_id],
             )?;
+            tx.commit()?;
             Ok(Ok(id))
         })?;
         Ok(res)
@@ -272,26 +317,51 @@ impl Db {
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 rows
             };
+            // One query for all tags, then group by item — avoids N+1.
+            let mut by_item: std::collections::HashMap<i64, Vec<String>> =
+                std::collections::HashMap::new();
+            {
+                let mut stmt = c.prepare(
+                    "SELECT t.item_id, t.tag FROM item_tags t
+                     JOIN items i ON i.id = t.item_id
+                     WHERE i.list_id = ?1 ORDER BY t.tag",
+                )?;
+                let rows = stmt.query_map(params![list_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (item_id, tag) = row?;
+                    by_item.entry(item_id).or_default().push(tag);
+                }
+            }
             for it in &mut items {
-                it.tags = tags_for(c, it.id)?;
+                it.tags = by_item.remove(&it.id).unwrap_or_default();
             }
             Ok(items)
         })
     }
 
     /// Update an item. `tags` replaces all tags when `Some`.
+    ///
+    /// Ownership is enforced here: the item's list must be owned by
+    /// `agent_id`. All field updates run in one transaction so a partial
+    /// failure cannot leave the item half-updated.
     pub fn update_item(
         &self,
+        agent_id: i64,
         item_id: i64,
-        title: Option<&str>,
-        notes: Option<Option<&str>>,
-        due_at: Option<Option<&str>>,
-        priority: Option<&str>,
-        status: Option<&str>,
-        tags: Option<&[String]>,
+        patch: ItemPatch<'_>,
     ) -> Result<Result<(), String>> {
+        let ItemPatch {
+            title,
+            notes,
+            due_at,
+            priority,
+            status,
+            tags,
+        } = patch;
         if let Some(t) = title {
-            if t.trim().is_empty() || t.len() > 500 {
+            if t.trim().is_empty() || t.trim().chars().count() > 500 {
                 return Ok(Err("title must be 1-500 characters".into()));
             }
         }
@@ -312,67 +382,99 @@ impl Db {
         }
         let ts = now();
         let res = self.with(|c| {
-            let exists: Option<i64> = c
-                .query_row("SELECT id FROM items WHERE id = ?1", params![item_id], |r| {
-                    r.get(0)
-                })
+            let owner: Option<i64> = c
+                .query_row(
+                    "SELECT l.owner_id FROM items i JOIN lists l ON l.id = i.list_id
+                     WHERE i.id = ?1",
+                    params![item_id],
+                    |r| r.get(0),
+                )
                 .optional()?;
-            if exists.is_none() {
-                return Ok(Err("item not found".to_string()));
+            match owner {
+                None => return Ok(Err("item not found".to_string())),
+                Some(o) if o != agent_id => {
+                    return Ok(Err(
+                        "list is public but owned by another agent; read-only for you".to_string(),
+                    ))
+                }
+                Some(_) => {}
             }
+            let tx = c.unchecked_transaction()?;
             if let Some(t) = title {
-                c.execute(
+                tx.execute(
                     "UPDATE items SET title = ?1, updated_at = ?2 WHERE id = ?3",
                     params![t.trim(), ts, item_id],
                 )?;
             }
             if let Some(n) = notes {
-                c.execute(
+                tx.execute(
                     "UPDATE items SET notes = ?1, updated_at = ?2 WHERE id = ?3",
                     params![n, ts, item_id],
                 )?;
             }
             if let Some(d) = due_at {
-                c.execute(
+                tx.execute(
                     "UPDATE items SET due_at = ?1, updated_at = ?2 WHERE id = ?3",
                     params![d, ts, item_id],
                 )?;
             }
             if let Some(p) = priority {
-                c.execute(
+                tx.execute(
                     "UPDATE items SET priority = ?1, updated_at = ?2 WHERE id = ?3",
                     params![p, ts, item_id],
                 )?;
             }
             if let Some(s) = status {
                 let completed = if s == "done" { Some(ts.clone()) } else { None };
-                c.execute(
+                tx.execute(
                     "UPDATE items SET status = ?1, completed_at = ?2, updated_at = ?3 WHERE id = ?4",
                     params![s, completed, ts, item_id],
                 )?;
             }
             if let Some(tags) = tags {
-                c.execute("DELETE FROM item_tags WHERE item_id = ?1", params![item_id])?;
+                tx.execute("DELETE FROM item_tags WHERE item_id = ?1", params![item_id])?;
                 for t in normalize_tags(tags) {
-                    c.execute(
+                    tx.execute(
                         "INSERT OR IGNORE INTO item_tags(item_id, tag) VALUES (?1, ?2)",
                         params![item_id, t],
                     )?;
                 }
-                c.execute(
+                tx.execute(
                     "UPDATE items SET updated_at = ?1 WHERE id = ?2",
                     params![ts, item_id],
                 )?;
             }
+            tx.commit()?;
             Ok(Ok(()))
         })?;
         Ok(res)
     }
 
-    pub fn delete_item(&self, item_id: i64) -> Result<bool> {
+    /// Delete an item if its list is owned by `agent_id`.
+    ///
+    /// Returns `Ok(Err(msg))` when the item exists but belongs to another
+    /// agent's list, so the caller can distinguish "not found" from
+    /// "read-only".
+    pub fn delete_item(&self, agent_id: i64, item_id: i64) -> Result<Result<bool, String>> {
         self.with(|c| {
-            let n = c.execute("DELETE FROM items WHERE id = ?1", params![item_id])?;
-            Ok(n > 0)
+            let owner: Option<i64> = c
+                .query_row(
+                    "SELECT l.owner_id FROM items i JOIN lists l ON l.id = i.list_id
+                     WHERE i.id = ?1",
+                    params![item_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match owner {
+                None => Ok(Ok(false)),
+                Some(o) if o != agent_id => Ok(Err(
+                    "list is public but owned by another agent; read-only for you".to_string(),
+                )),
+                Some(_) => {
+                    let n = c.execute("DELETE FROM items WHERE id = ?1", params![item_id])?;
+                    Ok(Ok(n > 0))
+                }
+            }
         })
     }
 }

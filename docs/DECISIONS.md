@@ -1,5 +1,9 @@
 # Decisions
 
+> Format: each entry is a decision with its rationale. Entries are append-only;
+> supersede rather than delete. Dates are omitted for v0.1 — add them when a
+> decision is revisited.
+
 - **Transport**: MCP Streamable HTTP only (`/mcp`), stateless JSON responses.
   Stdio is local-only and useless for a cross-device server.
 - **Auth**: `Authorization: Bearer <token>` on every request. The bootstrap
@@ -13,9 +17,10 @@
   keep the attack surface minimal.
 - **Storage**: SQLite (bundled `rusqlite`), WAL mode, single file at
   `/data/todo.db`. Backup via `VACUUM INTO`.
-- **Visibility**: private lists are owner-only and invisible to others (404,
-  not 403); public lists are readable by all authenticated agents, writable
-  only by the owner.
+- **Visibility**: private lists are owner-only and invisible to others (the
+  MCP layer returns `{"error":"list not found"}` with `isError:true`, not a
+  "forbidden" message); public lists are readable by all authenticated agents,
+  writable only by the owner.
 - **Items**: title, notes, `due_at` (RFC3339), priority
   (`none|low|medium|high`), status (`open|done`), tags (lowercase, max 10 per
   item, max 32 chars, replace-all on update, single-tag filter on list).
@@ -24,7 +29,7 @@
   `TRUST_PROXY=true` honours `X-Forwarded-For`. No built-in TLS.
 - **Rate limiting**: in-memory per-IP auth-failure counter, `429` after
   `AUTH_FAIL_LIMIT` (default 10) failures per minute.
-- **Discovery**: `tools/list` available before auth; `help` tool and
-  `todo://guide` resource document the workflow.
+- **Discovery**: every `/mcp` request requires a bearer token, including
+  `tools/list`; `help` tool and `todo://guide` resource document the workflow.
 - **Container**: multi-stage build, Debian slim runtime, non-root user,
   `/data` volume.

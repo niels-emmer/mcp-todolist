@@ -88,6 +88,33 @@ fn tool(name: &'static str, desc: &'static str, schema: Value) -> Tool {
     Tool::new(name, desc, Arc::new(obj))
 }
 
+/// Optional string argument: absent -> `None`; present must be a string.
+fn opt_str(
+    args: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+/// Optional nullable string argument: absent -> `None` (unchanged);
+/// `null` -> `Some(None)` (clear); a string -> `Some(Some(s))`;
+/// any other type is an error.
+fn opt_nullable_str(
+    args: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<Option<String>>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => Ok(Some(Some(s.clone()))),
+        Some(_) => Err(format!("{key} must be a string or null")),
+    }
+}
+
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
@@ -260,6 +287,17 @@ impl ServerHandler for TodoServer {
 }
 
 impl TodoServer {
+    /// Test-only entry point for the tool dispatch path.
+    #[doc(hidden)]
+    pub fn dispatch_for_test(
+        &self,
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+        auth: Auth,
+    ) -> CallToolResult {
+        self.dispatch(name, args, auth)
+    }
+
     fn dispatch(&self, name: &str, args: &serde_json::Map<String, Value>, auth: Auth) -> CallToolResult {
         match name {
             "help" => ok_json(json!({ "guide": GUIDE })),
@@ -292,12 +330,18 @@ impl TodoServer {
             return err_json("missing required argument: name");
         };
         match auth::register_agent(&self.db, name) {
-            Ok(Ok((id, token))) => ok_json(json!({
-                "agent_id": id,
-                "name": name.trim(),
-                "token": token,
-                "note": "Store this token now — it is shown only once. Use it as Authorization: Bearer <token> for all future calls."
-            })),
+            Ok(Ok((id, token))) => {
+                // One-shot bootstrap: clear it so it cannot mint more tokens.
+                if let Err(e) = auth::consume_bootstrap(&self.db) {
+                    return err_json(format!("internal error: {e}"));
+                }
+                ok_json(json!({
+                    "agent_id": id,
+                    "name": name.trim(),
+                    "token": token,
+                    "note": "Store this token now — it is shown only once. Use it as Authorization: Bearer <token> for all future calls."
+                }))
+            }
             Ok(Err(e)) => err_json(e),
             Err(e) => err_json(format!("internal error: {e}")),
         }
@@ -359,22 +403,37 @@ impl TodoServer {
         let Some(title) = args.get("title").and_then(|v| v.as_str()) else {
             return err_json("missing required argument: title");
         };
-        // Ownership check: only the owner may write.
-        match self.db.get_list_visible(agent_id, list_id) {
-            Ok(Some(l)) if l.owner_id == agent_id => {}
-            Ok(Some(_)) => return err_json("list is public but owned by another agent; read-only for you"),
-            Ok(None) => return err_json("list not found"),
-            Err(e) => return err_json(format!("internal error: {e}")),
-        }
         let notes = args.get("notes").and_then(|v| v.as_str());
         let due_at = args.get("due_at").and_then(|v| v.as_str());
         let priority = args.get("priority").and_then(|v| v.as_str()).unwrap_or("none");
-        let tags: Vec<String> = args
-            .get("tags")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-            .unwrap_or_default();
-        match self.db.add_item(list_id, title, notes, due_at, priority, &tags) {
+        let tags: Vec<String> = match args.get("tags") {
+            None => Vec::new(),
+            Some(Value::Array(a)) => {
+                if a.len() > 10 {
+                    return err_json("tags: at most 10 per item");
+                }
+                let mut out = Vec::with_capacity(a.len());
+                for v in a {
+                    match v.as_str() {
+                        Some(s) => out.push(s.to_string()),
+                        None => return err_json("tags must be an array of strings"),
+                    }
+                }
+                out
+            }
+            Some(_) => return err_json("tags must be an array of strings"),
+        };
+        match self.db.add_item(
+            agent_id,
+            list_id,
+            crate::store::NewItem {
+                title,
+                notes,
+                due_at,
+                priority,
+                tags: &tags,
+            },
+        ) {
             Ok(Ok(id)) => ok_json(json!({ "item_id": id, "list_id": list_id })),
             Ok(Err(e)) => err_json(e),
             Err(e) => err_json(format!("internal error: {e}")),
@@ -385,36 +444,53 @@ impl TodoServer {
         let Some(item_id) = args.get("item_id").and_then(|v| v.as_i64()) else {
             return err_json("missing required argument: item_id");
         };
-        // Ownership check via the item's list.
-        let item = match self.db.get_item(item_id) {
-            Ok(Some(i)) => i,
-            Ok(None) => return err_json("item not found"),
-            Err(e) => return err_json(format!("internal error: {e}")),
+        // Optional fields: absent = leave unchanged. A present field must have
+        // the right JSON type — a wrong type is an error, never a silent clear.
+        let title = match opt_str(args, "title") {
+            Ok(v) => v,
+            Err(e) => return err_json(e),
         };
-        match self.db.get_list_visible(agent_id, item.list_id) {
-            Ok(Some(l)) if l.owner_id == agent_id => {}
-            Ok(Some(_)) => return err_json("list is public but owned by another agent; read-only for you"),
-            Ok(None) => return err_json("item not found"),
-            Err(e) => return err_json(format!("internal error: {e}")),
-        }
-        let title = args.get("title").and_then(|v| v.as_str());
-        let notes = args.get("notes").map(|v| v.as_str());
-        let due_at = args.get("due_at").map(|v| v.as_str());
-        let priority = args.get("priority").and_then(|v| v.as_str());
-        let status = args.get("status").and_then(|v| v.as_str());
-        let tags: Option<Vec<String>> = args.get("tags").and_then(|v| v.as_array()).map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        });
+        let notes = match opt_nullable_str(args, "notes") {
+            Ok(v) => v,
+            Err(e) => return err_json(e),
+        };
+        let due_at = match opt_nullable_str(args, "due_at") {
+            Ok(v) => v,
+            Err(e) => return err_json(e),
+        };
+        let priority = match opt_str(args, "priority") {
+            Ok(v) => v,
+            Err(e) => return err_json(e),
+        };
+        let status = match opt_str(args, "status") {
+            Ok(v) => v,
+            Err(e) => return err_json(e),
+        };
+        let tags: Option<Vec<String>> = match args.get("tags") {
+            None => None,
+            Some(Value::Array(a)) => {
+                let mut out = Vec::with_capacity(a.len());
+                for v in a {
+                    match v.as_str() {
+                        Some(s) => out.push(s.to_string()),
+                        None => return err_json("tags must be an array of strings"),
+                    }
+                }
+                Some(out)
+            }
+            Some(_) => return err_json("tags must be an array of strings"),
+        };
         match self.db.update_item(
+            agent_id,
             item_id,
-            title,
-            notes,
-            due_at,
-            priority,
-            status,
-            tags.as_deref(),
+            crate::store::ItemPatch {
+                title: title.as_deref(),
+                notes: notes.as_ref().map(|o| o.as_deref()),
+                due_at: due_at.as_ref().map(|o| o.as_deref()),
+                priority: priority.as_deref(),
+                status: status.as_deref(),
+                tags: tags.as_deref(),
+            },
         ) {
             Ok(Ok(())) => ok_json(json!({ "updated": true, "item_id": item_id })),
             Ok(Err(e)) => err_json(e),
@@ -426,18 +502,14 @@ impl TodoServer {
         let Some(item_id) = args.get("item_id").and_then(|v| v.as_i64()) else {
             return err_json("missing required argument: item_id");
         };
-        let item = match self.db.get_item(item_id) {
-            Ok(Some(i)) => i,
-            Ok(None) => return err_json("item not found"),
-            Err(e) => return err_json(format!("internal error: {e}")),
-        };
-        match self.db.get_list_visible(agent_id, item.list_id) {
-            Ok(Some(l)) if l.owner_id == agent_id => {}
-            Ok(Some(_)) => return err_json("list is public but owned by another agent; read-only for you"),
-            Ok(None) => return err_json("item not found"),
-            Err(e) => return err_json(format!("internal error: {e}")),
-        }
-        match self.db.update_item(item_id, None, None, None, None, Some("done"), None) {
+        match self.db.update_item(
+            agent_id,
+            item_id,
+            crate::store::ItemPatch {
+                status: Some("done"),
+                ..Default::default()
+            },
+        ) {
             Ok(Ok(())) => ok_json(json!({ "completed": true, "item_id": item_id })),
             Ok(Err(e)) => err_json(e),
             Err(e) => err_json(format!("internal error: {e}")),
@@ -448,20 +520,10 @@ impl TodoServer {
         let Some(item_id) = args.get("item_id").and_then(|v| v.as_i64()) else {
             return err_json("missing required argument: item_id");
         };
-        let item = match self.db.get_item(item_id) {
-            Ok(Some(i)) => i,
-            Ok(None) => return err_json("item not found"),
-            Err(e) => return err_json(format!("internal error: {e}")),
-        };
-        match self.db.get_list_visible(agent_id, item.list_id) {
-            Ok(Some(l)) if l.owner_id == agent_id => {}
-            Ok(Some(_)) => return err_json("list is public but owned by another agent; read-only for you"),
-            Ok(None) => return err_json("item not found"),
-            Err(e) => return err_json(format!("internal error: {e}")),
-        }
-        match self.db.delete_item(item_id) {
-            Ok(true) => ok_json(json!({ "deleted": true, "item_id": item_id })),
-            Ok(false) => err_json("item not found"),
+        match self.db.delete_item(agent_id, item_id) {
+            Ok(Ok(true)) => ok_json(json!({ "deleted": true, "item_id": item_id })),
+            Ok(Ok(false)) => err_json("item not found"),
+            Ok(Err(e)) => err_json(e),
             Err(e) => err_json(format!("internal error: {e}")),
         }
     }

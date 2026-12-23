@@ -15,6 +15,23 @@ pub struct Config {
     pub auth_fail_limit: u32,
 }
 
+/// Default `Host` allow-list when `ALLOWED_HOSTS` is unset.
+///
+/// Accepting any `Host` header leaves the server open to DNS-rebinding. We
+/// default to the bind address plus loopback, which covers LAN and local use
+/// without a configuration step. Set `ALLOWED_HOSTS` explicitly when exposing
+/// the service behind a proxy.
+fn default_allowed_hosts(bind: &SocketAddr) -> Vec<String> {
+    let mut hosts = vec![
+        format!("{}:{}", bind.ip(), bind.port()),
+        format!("localhost:{}", bind.port()),
+        format!("127.0.0.1:{}", bind.port()),
+    ];
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
 impl Config {
     pub fn from_env() -> Self {
         let bind = std::env::var("BIND_ADDR")
@@ -32,7 +49,7 @@ impl Config {
                     .filter(|s| !s.is_empty())
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|_| default_allowed_hosts(&bind));
         let auth_fail_limit = std::env::var("AUTH_FAIL_LIMIT")
             .ok()
             .and_then(|s| s.parse().ok())

@@ -119,12 +119,15 @@ fn item_crud_and_tags() {
 
     let item = db
         .add_item(
+            a,
             list,
-            "Write report",
-            Some("notes"),
-            Some("2026-12-31T17:00:00Z"),
-            "high",
-            &["Work".into(), "urgent".into()],
+            mcp_todolist::store::NewItem {
+                title: "Write report",
+                notes: Some("notes"),
+                due_at: Some("2026-12-31T17:00:00Z"),
+                priority: "high",
+                tags: &["Work".into(), "urgent".into()],
+            },
         )
         .unwrap()
         .unwrap();
@@ -139,13 +142,13 @@ fn item_crud_and_tags() {
 
     // replace tags
     db.update_item(
+        a,
         item,
-        None,
-        None,
-        None,
-        Some("low"),
-        None,
-        Some(&["done".into()]),
+        mcp_todolist::store::ItemPatch {
+            priority: Some("low"),
+            tags: Some(&["done".into()]),
+            ..Default::default()
+        },
     )
     .unwrap()
     .unwrap();
@@ -154,15 +157,22 @@ fn item_crud_and_tags() {
     assert_eq!(got.priority, "low");
 
     // complete
-    db.update_item(item, None, None, None, None, Some("done"), None)
-        .unwrap()
-        .unwrap();
+    db.update_item(
+        a,
+        item,
+        mcp_todolist::store::ItemPatch {
+            status: Some("done"),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
     let got = db.get_item(item).unwrap().unwrap();
     assert_eq!(got.status, "done");
     assert!(got.completed_at.is_some());
 
     // delete
-    assert!(db.delete_item(item).unwrap());
+    assert!(db.delete_item(a, item).unwrap().unwrap());
     assert!(db.get_item(item).unwrap().is_none());
     let _ = std::fs::remove_file(&path);
 }
@@ -175,15 +185,45 @@ fn validation_rejects_bad_input() {
     let list = db.create_list(a, "work", "private").unwrap().unwrap();
 
     assert!(db
-        .add_item(list, "", None, None, "none", &[])
+        .add_item(
+            a,
+            list,
+            mcp_todolist::store::NewItem {
+                title: "",
+                notes: None,
+                due_at: None,
+                priority: "none",
+                tags: &[],
+            },
+        )
         .unwrap()
         .is_err());
     assert!(db
-        .add_item(list, "x", None, None, "bogus", &[])
+        .add_item(
+            a,
+            list,
+            mcp_todolist::store::NewItem {
+                title: "x",
+                notes: None,
+                due_at: None,
+                priority: "bogus",
+                tags: &[],
+            },
+        )
         .unwrap()
         .is_err());
     assert!(db
-        .add_item(list, "x", None, Some("not-a-date"), "none", &[])
+        .add_item(
+            a,
+            list,
+            mcp_todolist::store::NewItem {
+                title: "x",
+                notes: None,
+                due_at: Some("not-a-date"),
+                priority: "none",
+                tags: &[],
+            },
+        )
         .unwrap()
         .is_err());
     assert!(db.create_list(a, "work", "private").unwrap().is_err());
