@@ -13,12 +13,12 @@ advisories.
 | `rusqlite` | 0.44 | MIT | SQLite bindings (bundled SQLite) |
 | `serde` | 1 | MIT/Apache-2.0 | Serialization |
 | `serde_json` | 1 | MIT/Apache-2.0 | JSON |
-| `sha2` | 0.10 | MIT/Apache-2.0 | SHA-256 token hashing |
-| `rand` | 0.9 | MIT/Apache-2.0 | Token and password generation |
-| `base64` | 0.22 | MIT/Apache-2.0 | Token encoding |
+| `sha2` | 0.11 | MIT/Apache-2.0 | SHA-256 token hashing |
+| `rand` | 0.10 | MIT/Apache-2.0 | Token and password generation |
+| `base64` | 0.23 | MIT/Apache-2.0 | Token encoding |
 | `chrono` | 0.4 | MIT/Apache-2.0 | Timestamps |
 | `tower` | 0.5 | MIT | Middleware |
-| `tower-http` | 0.6 | MIT | Body limit, tracing |
+| `tower-http` | 0.7 | MIT | Body limit, tracing |
 | `tracing` | 0.1 | MIT | Structured logging |
 | `tracing-subscriber` | 0.3 | MIT | Log formatting |
 | `anyhow` | 1 | MIT/Apache-2.0 | Error handling |
@@ -29,14 +29,14 @@ advisories.
 
 - `rusqlite` bundles SQLite, so no system SQLite is required.
 - No dependency is AGPL or unlicensed.
-- `cargo audit` is not wired into CI (there is no CI workflow yet); run it
-  manually before tagging a release.
+- `cargo audit` runs in CI (`.github/workflows/ci.yml`, `audit` job); run it
+  locally before tagging a release.
 
 ## Audit status
 
-`cargo audit` (advisory DB 2026-12-23, 189 crates): **0 vulnerabilities**.
+`cargo audit` (advisory DB 2026-12-23, 171 crates): **0 vulnerabilities**.
 
 One unmaintained warning: `chrono 0.4.46` — RUSTSEC-2026-0543, "chrono is
 unmaintained", no fixed upgrade available. `chrono` is used only for
-`Utc::now().to_rfc3339()` and `DateTime::parse_from_rfc3339`. Accepted for
-v0.1; revisit if a maintained replacement is adopted.
+timestamp formatting and parsing. Accepted for v0.1; revisit if a maintained
+replacement is adopted.

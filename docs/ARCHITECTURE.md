@@ -22,7 +22,7 @@ HTTP (axum)
 
 | Module | Responsibility |
 |---|---|
-| `main.rs` | CLI, HTTP router, auth gate, rate limiter, client-IP resolution |
+| `main.rs` | CLI, HTTP router, auth gate, rate-limiter wiring, client-IP resolution |
 | `config.rs` | Environment-variable configuration |
 | `auth.rs` | Bootstrap password, agent tokens, hashing, rate limiter |
 | `mcp.rs` | MCP tool/resource surface, argument validation, audit hooks |
@@ -45,10 +45,13 @@ HTTP (axum)
 ## Data model
 
 - `agents` — id, unique name, unique `token_hash`, `created_at`, `revoked_at`.
-- `lists` — owner, name (unique per owner), `visibility` (`private|public`).
-- `items` — list, title, notes, `due_at`, `priority`, `status`, timestamps.
+- `lists` — owner, name (unique per owner), `visibility` (`private|public`),
+  timestamps.
+- `items` — list, title, notes, `due_at`, `priority`, `status`, timestamps,
+  `completed_at`.
 - `item_tags` — (item_id, tag) primary key.
-- `meta` — key/value; holds `bootstrap_password_hash`.
+- `meta` — key/value; holds `bootstrap_password_hash` and
+  `bootstrap_consumed_at`.
 - `audit_log` — append-only: `ts`, `actor_type` (`agent|bootstrap|admin|anonymous`),
   `actor`, `action`, `target`, `outcome` (`ok|error`), `detail`.
 

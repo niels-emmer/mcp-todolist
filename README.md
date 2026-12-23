@@ -188,13 +188,14 @@ unauthenticated `401` requests and the `health` probe are not recorded.
 ```
 .
 ├── src/
-│   ├── main.rs        # CLI, HTTP router, auth gate, rate limiter
+│   ├── main.rs        # CLI, HTTP router, auth gate, rate-limiter wiring
 │   ├── auth.rs        # bootstrap, tokens, hashing, rate limiter
 │   ├── mcp.rs         # MCP tools and argument validation
 │   ├── store.rs       # list/item CRUD, visibility, ownership
 │   ├── audit.rs       # append-only audit trail (record, list)
 │   ├── db.rs          # SQLite connection and schema
-│   └── config.rs      # environment configuration
+│   ├── config.rs      # environment configuration
+│   └── lib.rs         # library crate root (modules for tests)
 ├── tests/             # integration tests (store, mcp, http, audit)
 ├── docs/              # architecture, development, deployment, glossary, threat model, decisions
 ├── .github/workflows/ # CI
@@ -230,7 +231,8 @@ cargo test
 storage and auth (`tests/store.rs`), MCP tool dispatch (`tests/mcp.rs`), the
 rate limiter (`tests/http.rs`), and the audit log plus admin CLI
 (`tests/audit.rs`). CI runs the same command plus
-`cargo clippy --all-targets -- -D warnings` and a release build.
+`cargo clippy --all-targets -- -D warnings`, a release build, and a
+dependency audit (`cargo audit`).
 
 ## Deployment
 

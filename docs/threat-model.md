@@ -43,4 +43,4 @@ auth, and the SQLite store.
 | Audit log is not tamper-evident | Stored in the same SQLite file and trust boundary as the data; anyone with DB or CLI access can edit it. |
 | Unauthenticated requests are not audited | `401`s and protocol handshake calls are not written to `audit_log` (rate limiter and container logs cover abuse); avoids unauthenticated write amplification. |
 | Bootstrap password is memorable (low entropy) | Rate-limited and one-shot; rotate if exposed. |
-| No `cargo audit` in CI | No CI workflow yet; run `cargo audit` manually before release. |
+| `chrono` is unmaintained | RUSTSEC-2026-0543, no fixed upgrade; used only for timestamp formatting/parsing. See `THIRD_PARTY.md`. |
