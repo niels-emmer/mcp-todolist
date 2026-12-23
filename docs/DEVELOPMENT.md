@@ -9,7 +9,7 @@
 
 ```sh
 cargo build
-cargo test          # 21 integration tests, real SQLite, no mocks
+cargo test          # 29 integration tests, real SQLite, no mocks
 cargo clippy --all-targets
 ```
 
@@ -29,9 +29,10 @@ The first run prints a bootstrap password. Use it as the bearer token for
 | `tests/store.rs` | Storage + auth: bootstrap, registration, revocation, visibility, item CRUD, validation |
 | `tests/mcp.rs` | Tool dispatch: auth gating, bootstrap one-shot, argument typing, ownership, cascade |
 | `tests/http.rs` | Rate limiter: blocking, reset, window expiry, per-IP isolation |
+| `tests/audit.rs` | Audit log + admin CLI: who/what/when rows, denied calls, resource reads, filters, credential non-leakage |
 
-All tests open a real SQLite file in `/tmp` and clean it up. There are no
-mocks or stubs.
+All tests open a real SQLite file in `/tmp` and clean it up; the admin CLI
+test runs the built binary. There are no mocks or stubs.
 
 ## Adding a tool
 
@@ -40,7 +41,10 @@ mocks or stubs.
 3. Validate arguments with `opt_str` / `opt_nullable_str` — a wrong type is
    an error, never a silent clear.
 4. Enforce ownership in `store.rs`, not only in the MCP layer.
-5. Add a test in `tests/mcp.rs`.
+5. Add a target/detail mapping in `tool_target_detail` (`src/mcp.rs`) so the
+   new tool audits with useful identifiers (logging itself is automatic in
+   `dispatch`).
+6. Add a test in `tests/mcp.rs` (and `tests/audit.rs` if the audit shape changes).
 
 ## Configuration
 

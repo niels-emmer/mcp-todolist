@@ -63,8 +63,13 @@ mcp-todolist list-agents
 mcp-todolist revoke-agent <name>
 mcp-todolist rotate-bootstrap
 mcp-todolist backup /data/backup.db
+mcp-todolist audit-log
 mcp-todolist health
 ```
+
+`audit-log` prints recent entries newest first; filter with `--actor` and
+`--since` (any RFC3339) and cap with `--limit` (default 50, max 1000). The
+audit log is a table in the same database, so `backup` captures it.
 
 ## Security notes
 

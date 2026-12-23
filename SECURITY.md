@@ -42,7 +42,7 @@ reverse proxy and set `ALLOWED_HOSTS`.
 | Request size | 1 MiB body limit |
 | Headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` |
 | Container | Non-root (uid 10001) |
-| Logging | Tokens and the bootstrap password are never logged |
+| Logging | Tokens and the bootstrap password are never logged. The audit log records actor/action/target/outcome for every MCP tool call, resource read and admin CLI command; no item titles/notes or credentials |
 
 ### Accepted risks
 
@@ -50,7 +50,11 @@ reverse proxy and set `ALLOWED_HOSTS`.
   proxy; see `docs/DEPLOYMENT.md`.
 - **In-memory rate limiter.** A restart resets it, and it is per-process. Fine
   for a single-process LAN deployment.
-- **No audit log.** Items record `created_at`/`updated_at` only.
+- **The audit log is not tamper-evident.** It lives in the same SQLite file and
+  can be edited by anyone with DB or CLI access. Audit inserts are best-effort:
+  a failed insert is visible only in container logs and does not block the
+  tool call. Unauthenticated `401` requests, protocol handshake calls and the
+  `health` probe are not recorded.
 - **Bootstrap password is memorable** (`word-word-word-NN`, ~24 bits). It is
   rate-limited and one-shot; rotate it if exposed.
 - **The MCP client is trusted.** Any authenticated agent can call any tool on

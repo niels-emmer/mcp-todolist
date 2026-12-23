@@ -25,7 +25,7 @@ auth, and the SQLite store.
 | **Spoofing** | Spoofed `X-Forwarded-For` to bypass the rate limiter | `client_ip` takes the **last** XFF entry (proxy-appended), not the first. |
 | **Tampering** | Cross-agent write to a public list | Ownership enforced in `store.rs`; non-owner gets "read-only". |
 | **Tampering** | Partial update on failure | `add_item` / `update_item` run in a transaction. |
-| **Repudiation** | No audit log of who changed what | Out of scope for v0.1; every item records `created_at`/`updated_at`. |
+| **Repudiation** | No record of who changed what | Every MCP tool call, resource read and admin CLI command is recorded in `audit_log` (actor, action, target, outcome, timestamp); item titles/notes and credentials are not. |
 | **Information disclosure** | Private list existence leaked | Non-owner gets "list not found", not "forbidden". |
 | **Information disclosure** | Credentials in the DB file | Tokens and bootstrap password stored as SHA-256 hashes. |
 | **Information disclosure** | DNS rebinding | `ALLOWED_HOSTS` defaults to the bind address plus loopback. |
@@ -40,6 +40,7 @@ auth, and the SQLite store.
 |---|---|
 | No built-in TLS | Terminate at a reverse proxy; documented in `DEPLOYMENT.md`. |
 | In-memory rate limiter | Single-process deployment; a restart resets it. Acceptable for LAN. |
-| No audit log | v0.1 scope; timestamps only. |
+| Audit log is not tamper-evident | Stored in the same SQLite file and trust boundary as the data; anyone with DB or CLI access can edit it. |
+| Unauthenticated requests are not audited | `401`s and protocol handshake calls are not written to `audit_log` (rate limiter and container logs cover abuse); avoids unauthenticated write amplification. |
 | Bootstrap password is memorable (low entropy) | Rate-limited and one-shot; rotate if exposed. |
 | No `cargo audit` in CI | No CI workflow yet; run `cargo audit` manually before release. |

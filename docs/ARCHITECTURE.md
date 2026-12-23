@@ -25,8 +25,9 @@ HTTP (axum)
 | `main.rs` | CLI, HTTP router, auth gate, rate limiter, client-IP resolution |
 | `config.rs` | Environment-variable configuration |
 | `auth.rs` | Bootstrap password, agent tokens, hashing, rate limiter |
-| `mcp.rs` | MCP tool/resource surface and argument validation |
+| `mcp.rs` | MCP tool/resource surface, argument validation, audit hooks |
 | `store.rs` | List/item CRUD, visibility and ownership rules |
+| `audit.rs` | Append-only audit trail — `record` and filtered `list` |
 | `db.rs` | SQLite connection, schema, `meta` key/value helpers |
 
 ## Request flow
@@ -38,7 +39,8 @@ HTTP (axum)
 3. `rmcp`'s `StreamableHttpService` dispatches to `TodoServer`.
 4. `TodoServer::auth_of` reads `RequestAuth` from the request context.
 5. `dispatch` routes the tool name to a `tool_*` method, which validates
-   arguments and calls into `store`.
+   arguments and calls into `store`; the result is appended to the audit log.
+6. Resource reads (`todo://guide`) and admin CLI commands are audited too.
 
 ## Data model
 
@@ -47,8 +49,38 @@ HTTP (axum)
 - `items` — list, title, notes, `due_at`, `priority`, `status`, timestamps.
 - `item_tags` — (item_id, tag) primary key.
 - `meta` — key/value; holds `bootstrap_password_hash`.
+- `audit_log` — append-only: `ts`, `actor_type` (`agent|bootstrap|admin|anonymous`),
+  `actor`, `action`, `target`, `outcome` (`ok|error`), `detail`.
 
 Foreign keys cascade: deleting a list deletes its items and their tags.
+`audit_log` is deliberately not linked by foreign key: rows survive deletion
+of the agents or items they describe.
+
+## Audit log
+
+Every tool call (`dispatch`) and resource read appends one row: who
+(`actor_type` = `agent`/`bootstrap`/`admin`/`anonymous`, `actor` = agent name
+or the credential/actor label), what (tool or CLI command name; unknown tool
+names are kept as-is and marked `detail = unknown`), target (`list:3`,
+`item:12`, `agent:work`, `todo://guide`), when (`ts`, fixed-width UTC RFC3339
+with microseconds and a `Z` suffix so it sorts chronologically), outcome
+(`ok`/`error`) and a short `detail` (e.g. `fields=notes,priority`,
+`visibility=public`). Item titles/notes, tokens and the bootstrap password
+are never recorded; stored strings are clipped by character count
+(actor_type/outcome 16, actor 64, action 64, target/detail 200).
+
+Admin CLI commands (`list-agents`, `revoke-agent`, `rotate-bootstrap`,
+`backup`, `audit-log` — including a failed read) are recorded from `main.rs`
+with `actor_type = admin`. Audit inserts are best-effort: a failed insert is
+logged to tracing and does not change the tool result.
+
+Not recorded: protocol handshake calls (`initialize`, `tools/list`,
+`resources/list`), unauthenticated `401` requests, and the `health` probe.
+The log is not exposed over MCP — only the `audit-log` CLI reads it, newest
+first, with optional `--limit` (capped at 1000), `--actor`, and `--since`
+(any RFC3339 form, parsed and normalized to UTC before comparison). There is
+no pruning; the table lives in the same SQLite file and is included in
+`backup`.
 
 ## Visibility and ownership
 

@@ -52,9 +52,22 @@ CREATE TABLE IF NOT EXISTS item_tags (
     PRIMARY KEY (item_id, tag)
 );
 
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         TEXT NOT NULL,
+    actor_type TEXT NOT NULL CHECK (actor_type IN ('agent','bootstrap','admin','anonymous')),
+    actor      TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    target     TEXT,
+    outcome    TEXT NOT NULL CHECK (outcome IN ('ok','error')),
+    detail     TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_items_list ON items(list_id);
 CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags(tag);
 CREATE INDEX IF NOT EXISTS idx_lists_owner ON lists(owner_id);
+CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);
 "#;
 
 impl Db {
