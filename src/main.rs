@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod db;
@@ -41,6 +42,18 @@ enum Command {
     Backup { path: String },
     /// Probe the local health endpoint (used by the container healthcheck).
     Health,
+    /// Show recent audit log entries (newest first).
+    AuditLog {
+        /// Maximum number of entries to show.
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        /// Filter by actor (agent name, bootstrap, or admin).
+        #[arg(long)]
+        actor: Option<String>,
+        /// Only entries at or after this RFC3339 timestamp.
+        #[arg(long)]
+        since: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -66,7 +79,9 @@ async fn main() -> Result<()> {
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => serve(cfg, db).await,
         Command::ListAgents => {
-            for a in auth::list_agents(&db)? {
+            let agents = auth::list_agents(&db)?;
+            record_admin(&db, "list_agents", None, true, None);
+            for a in agents {
                 println!(
                     "{}\t{}\tcreated={}\t{}",
                     a.id,
@@ -81,24 +96,74 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::RevokeAgent { name } => {
+            let target = format!("agent:{name}");
             if auth::revoke_agent(&db, &name)? {
+                record_admin(&db, "revoke_agent", Some(&target), true, None);
                 println!("revoked agent '{name}'");
             } else {
+                record_admin(
+                    &db,
+                    "revoke_agent",
+                    Some(&target),
+                    false,
+                    Some("no active agent"),
+                );
                 println!("no active agent named '{name}'");
             }
             Ok(())
         }
         Command::RotateBootstrap => {
             let pw = auth::rotate_bootstrap(&db)?;
+            // Never record the password itself.
+            record_admin(&db, "rotate_bootstrap", None, true, None);
             println!("new bootstrap password: {pw}");
             Ok(())
         }
         Command::Backup { path } => {
-            db.with(|c| {
+            let target = format!("file:{path}");
+            let res = db.with(|c| {
                 c.execute("VACUUM INTO ?1", rusqlite::params![path])?;
                 Ok(())
-            })?;
-            println!("backup written to {path}");
+            });
+            match res {
+                Ok(()) => {
+                    record_admin(&db, "backup", Some(&target), true, None);
+                    println!("backup written to {path}");
+                    Ok(())
+                }
+                Err(e) => {
+                    record_admin(&db, "backup", Some(&target), false, None);
+                    Err(e)
+                }
+            }
+        }
+        Command::AuditLog {
+            limit,
+            actor,
+            since,
+        } => {
+            let rows = match audit::list(&db, limit, actor.as_deref(), since.as_deref()) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    record_admin(&db, "audit_log", None, false, Some("read failed"));
+                    return Err(e);
+                }
+            };
+            for r in &rows {
+                println!(
+                    "{}\t{}\t{}:{}\t{}\t{}\t{}\t{}",
+                    r.id,
+                    cell(&r.ts),
+                    cell(&r.actor_type),
+                    cell(&r.actor),
+                    cell(&r.action),
+                    cell(r.target.as_deref().unwrap_or("-")),
+                    cell(&r.outcome),
+                    cell(r.detail.as_deref().unwrap_or("-")),
+                );
+            }
+            // Recorded after the read so the output does not include itself.
+            record_admin(&db, "audit_log", None, true, None);
             Ok(())
         }
         Command::Health => {
@@ -135,6 +200,34 @@ async fn main() -> Result<()> {
                 anyhow::bail!("health check failed")
             }
         }
+    }
+}
+
+/// Keep one audit row on one tab-separated line: control characters in stored
+/// fields (e.g. a crafted agent name or resource URI) become spaces.
+fn cell(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Record an admin CLI action. Best-effort: a failed audit write warns on
+/// stderr but does not hide the command's own result.
+fn record_admin(db: &Db, action: &str, target: Option<&str>, ok: bool, detail: Option<&str>) {
+    let entry = audit::NewEntry {
+        actor_type: audit::ACTOR_ADMIN,
+        actor: audit::ACTOR_ADMIN,
+        action,
+        target,
+        outcome: if ok {
+            audit::OUTCOME_OK
+        } else {
+            audit::OUTCOME_ERROR
+        },
+        detail,
+    };
+    if let Err(e) = audit::record(db, &entry) {
+        eprintln!("warning: failed to record audit entry: {e}");
     }
 }
 

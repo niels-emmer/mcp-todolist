@@ -12,7 +12,7 @@ Agent-first todo list MCP server. Rust + SQLite, one binary, one container.
 ## Commands
 
 ```sh
-cargo test                    # 21 integration tests, real SQLite
+cargo test                    # 29 integration tests, real SQLite
 cargo clippy --all-targets
 cargo build --release
 ```
@@ -41,10 +41,12 @@ cargo build --release
 
 | Path | What |
 |---|---|
-| `src/main.rs` | CLI, router, auth gate, rate limiter |
+| `src/main.rs` | CLI, router, auth gate, rate-limiter wiring |
 | `src/auth.rs` | Bootstrap, tokens, hashing, rate limiter |
 | `src/mcp.rs` | MCP tools and argument validation |
 | `src/store.rs` | List/item CRUD, visibility, ownership |
+| `src/audit.rs` | Audit trail: record and list entries |
+| `src/lib.rs` | Library crate root (re-exports modules for tests) |
 | `src/db.rs` | SQLite connection and schema |
-| `tests/` | Integration tests (store, mcp, http) |
+| `tests/` | Integration tests (store, mcp, http, audit) |
 | `docs/` | Architecture, development, deployment, glossary, threat model, decisions |

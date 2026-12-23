@@ -29,6 +29,10 @@ reverse proxy.
 - **Discovery** — every `/mcp` request requires a bearer token (including
   `tools/list`); a `help` tool and the `todo://guide` MCP resource explain the
   workflow.
+- **Audit log** — every MCP tool call and resource read, plus every admin CLI
+  command, appends one compact row to `audit_log` (actor, action, target,
+  outcome, timestamp). Item titles, notes and credentials are never copied
+  into it.
 - **Security** — bearer-token auth on every request, SHA-256-hashed tokens,
   one-shot bootstrap password, per-IP rate limiting on auth failures, request
   body limit, security headers, non-root container.
@@ -153,21 +157,46 @@ mcp-todolist list-agents
 mcp-todolist revoke-agent <name>
 mcp-todolist rotate-bootstrap
 mcp-todolist backup /data/backup.db
+mcp-todolist audit-log
 mcp-todolist health
 ```
+
+### Audit log
+
+Every MCP tool call and resource read, and every admin CLI command (except
+`health`), appends one compact row to `audit_log`: timestamp, actor
+(`actor_type` is `agent`, `bootstrap`, `admin` or `anonymous`; `actor` is the
+agent name, `bootstrap`, or `admin`), action (tool or command name), target
+(`list:3`, `item:12`, `agent:work`), outcome (`ok`/`error`) and a short detail
+(e.g. `fields=notes,priority`). Item titles/notes, tokens and the bootstrap
+password are never recorded.
+
+```sh
+mcp-todolist audit-log --limit 50
+mcp-todolist audit-log --actor work-agent --since 2026-12-01T00:00:00Z
+```
+
+Entries are printed newest first, tab-separated (`id`, `ts`,
+`actor_type:actor`, `action`, `target`, `outcome`, `detail`). `--limit`
+defaults to 50 and is capped at 1000; `--since` accepts any RFC3339 timestamp.
+The log is kept forever and is included in `backup`. It is not exposed over
+MCP. Protocol handshake calls (`initialize`, `tools/list`, `resources/list`),
+unauthenticated `401` requests and the `health` probe are not recorded.
 
 ## Repository structure
 
 ```
 .
 ├── src/
-│   ├── main.rs        # CLI, HTTP router, auth gate, rate limiter
+│   ├── main.rs        # CLI, HTTP router, auth gate, rate-limiter wiring
 │   ├── auth.rs        # bootstrap, tokens, hashing, rate limiter
 │   ├── mcp.rs         # MCP tools and argument validation
 │   ├── store.rs       # list/item CRUD, visibility, ownership
+│   ├── audit.rs       # append-only audit trail (record, list)
 │   ├── db.rs          # SQLite connection and schema
-│   └── config.rs      # environment configuration
-├── tests/             # integration tests (store, mcp, http)
+│   ├── config.rs      # environment configuration
+│   └── lib.rs         # library crate root (modules for tests)
+├── tests/             # integration tests (store, mcp, http, audit)
 ├── docs/              # architecture, development, deployment, glossary, threat model, decisions
 ├── .github/workflows/ # CI
 ├── Dockerfile
@@ -186,7 +215,7 @@ mcp-todolist health
 
 | Command | What it does |
 |---|---|
-| `cargo test` | Run the integration suite (21 tests, real SQLite) |
+| `cargo test` | Run the integration suite (29 tests, real SQLite) |
 | `cargo clippy --all-targets` | Lint |
 | `cargo build --release` | Build the release binary |
 | `docker compose up -d --build` | Build and start the container |
@@ -198,10 +227,12 @@ mcp-todolist health
 cargo test
 ```
 
-21 integration tests, all against a real SQLite file — no mocks. They cover
-storage and auth (`tests/store.rs`), MCP tool dispatch (`tests/mcp.rs`), and
-the rate limiter (`tests/http.rs`). CI runs the same command plus
-`cargo clippy --all-targets -- -D warnings` and a release build.
+29 integration tests, all against a real SQLite file — no mocks. They cover
+storage and auth (`tests/store.rs`), MCP tool dispatch (`tests/mcp.rs`), the
+rate limiter (`tests/http.rs`), and the audit log plus admin CLI
+(`tests/audit.rs`). CI runs the same command plus
+`cargo clippy --all-targets -- -D warnings`, a release build, and a
+dependency audit (`cargo audit`).
 
 ## Deployment
 
@@ -220,6 +251,7 @@ proxy setup, backup/restore, and the admin CLI.
 | Onboarding | Bootstrap password is one-shot, consumed by the first `register_agent` |
 | Rate limiting | Per-IP auth-failure counter, `429` after `AUTH_FAIL_LIMIT` per minute |
 | Host header | `ALLOWED_HOSTS` defaults to the bind address plus loopback |
+| Audit | Actor/action/target/outcome for every MCP tool call, resource read and admin CLI command; no secrets or item payloads |
 | Transport | Plain HTTP; terminate TLS at a reverse proxy |
 
 See [SECURITY.md](SECURITY.md) for the threat model and accepted risks.

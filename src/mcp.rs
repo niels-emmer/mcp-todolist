@@ -1,3 +1,4 @@
+use crate::audit;
 use crate::auth::{self, Auth};
 use crate::db::Db;
 use rmcp::model::*;
@@ -53,6 +54,12 @@ authenticated agent unless a list is marked `public`.
 Private lists are invisible to other agents (not listed, not readable, not
 writable). Public lists are readable by every authenticated agent but only the
 owner can modify them.
+
+## Audit
+
+Every tool call and resource read is recorded in the server audit log (actor,
+action, target, outcome, timestamp). Item and list content is not copied into
+the log. The log is read by the operator, not exposed as a tool.
 "#;
 
 impl TodoServer {
@@ -268,21 +275,99 @@ impl ServerHandler for TodoServer {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if request.uri == "todo://guide" {
-            Ok(ReadResourceResult::new(vec![ResourceContents::text(
-                GUIDE,
-                "todo://guide",
-            )
-            .with_mime_type("text/markdown")])
-            .into())
-        } else {
-            Err(ErrorData::resource_not_found(
-                format!("unknown resource: {}", request.uri),
-                None,
-            ))
+        let auth = self.auth_of(&context);
+        self.read_resource_inner(&request.uri, &auth)
+    }
+}
+
+fn actor_of(auth: &Auth) -> (&'static str, &str) {
+    match auth {
+        Auth::Agent { name, .. } => (audit::ACTOR_AGENT, name.as_str()),
+        Auth::Bootstrap => (audit::ACTOR_BOOTSTRAP, audit::ACTOR_BOOTSTRAP),
+        Auth::Invalid => (audit::ACTOR_ANONYMOUS, audit::ACTOR_ANONYMOUS),
+    }
+}
+
+/// Compact `(target, detail)` for an audited tool call: identifiers and field
+/// names only — never item text, notes, or credentials.
+fn tool_target_detail(
+    name: &str,
+    args: &serde_json::Map<String, Value>,
+    result: &CallToolResult,
+    ok: bool,
+) -> (Option<String>, Option<String>) {
+    let arg_i64 = |key: &str| args.get(key).and_then(|v| v.as_i64());
+    let result_i64 = |key: &str| {
+        result
+            .structured_content
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(|v| v.as_i64())
+    };
+    match name {
+        "register_agent" => {
+            // On success use the name the server actually stored.
+            let stored = if ok {
+                result
+                    .structured_content
+                    .as_ref()
+                    .and_then(|v| v.get("name"))
+                    .and_then(|v| v.as_str())
+            } else {
+                None
+            };
+            let name = stored.or_else(|| args.get("name").and_then(|v| v.as_str()));
+            (name.map(|n| format!("agent:{}", n.trim())), None)
         }
+        "create_list" => {
+            let target = if ok {
+                result_i64("list_id").map(|id| format!("list:{id}"))
+            } else {
+                args.get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|n| format!("list-name:{}", n.trim()))
+            };
+            let detail = args
+                .get("visibility")
+                .and_then(|v| v.as_str())
+                .map(|v| format!("visibility={v}"));
+            (target, detail)
+        }
+        "delete_list" | "list_items" | "add_item" => {
+            let target = arg_i64("list_id").map(|id| format!("list:{id}"));
+            let detail = match name {
+                "list_items" => args
+                    .get("tag")
+                    .and_then(|v| v.as_str())
+                    .map(|t| format!("tag={t}")),
+                "add_item" => result_i64("item_id").map(|id| format!("item={id}")),
+                _ => None,
+            };
+            (target, detail)
+        }
+        "update_item" | "complete_item" | "delete_item" => {
+            let target = arg_i64("item_id").map(|id| format!("item:{id}"));
+            let detail = if name == "update_item" {
+                let fields: Vec<&str> = ["title", "notes", "due_at", "priority", "status", "tags"]
+                    .into_iter()
+                    .filter(|k| args.contains_key(*k))
+                    .collect();
+                if fields.is_empty() {
+                    None
+                } else {
+                    Some(format!("fields={}", fields.join(",")))
+                }
+            } else {
+                None
+            };
+            (target, detail)
+        }
+        "list_lists" | "help" => (None, None),
+        // Unknown tool name: keep it as `action` (clipped) and mark it so
+        // probing is easy to filter in the log.
+        _ => (None, Some("unknown".to_string())),
     }
 }
 
@@ -298,7 +383,83 @@ impl TodoServer {
         self.dispatch(name, args, auth)
     }
 
+    fn record_audit(
+        &self,
+        auth: &Auth,
+        action: &str,
+        target: Option<&str>,
+        ok: bool,
+        detail: Option<&str>,
+    ) {
+        let (actor_type, actor) = actor_of(auth);
+        let entry = audit::NewEntry {
+            actor_type,
+            actor,
+            action,
+            target,
+            outcome: if ok {
+                audit::OUTCOME_OK
+            } else {
+                audit::OUTCOME_ERROR
+            },
+            detail,
+        };
+        if let Err(e) = audit::record(&self.db, &entry) {
+            tracing::error!("failed to record audit entry: {e}");
+        }
+    }
+
+    fn audit_tool_call(
+        &self,
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+        auth: &Auth,
+        result: &CallToolResult,
+    ) {
+        let ok = !result.is_error.unwrap_or(false);
+        let (target, detail) = tool_target_detail(name, args, result, ok);
+        self.record_audit(auth, name, target.as_deref(), ok, detail.as_deref());
+    }
+
+    fn read_resource_inner(
+        &self,
+        uri: &str,
+        auth: &Auth,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let known = uri == "todo://guide";
+        self.record_audit(auth, "read_resource", Some(uri), known, None);
+        if known {
+            Ok(ReadResourceResult::new(vec![ResourceContents::text(
+                GUIDE,
+                "todo://guide",
+            )
+            .with_mime_type("text/markdown")])
+            .into())
+        } else {
+            Err(ErrorData::resource_not_found(
+                format!("unknown resource: {uri}"),
+                None,
+            ))
+        }
+    }
+
+    /// Test-only entry point for the resource read path.
+    #[doc(hidden)]
+    pub fn read_resource_for_test(
+        &self,
+        uri: &str,
+        auth: Auth,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.read_resource_inner(uri, &auth)
+    }
+
     fn dispatch(&self, name: &str, args: &serde_json::Map<String, Value>, auth: Auth) -> CallToolResult {
+        let result = self.dispatch_tool(name, args, auth.clone());
+        self.audit_tool_call(name, args, &auth, &result);
+        result
+    }
+
+    fn dispatch_tool(&self, name: &str, args: &serde_json::Map<String, Value>, auth: Auth) -> CallToolResult {
         match name {
             "help" => ok_json(json!({ "guide": GUIDE })),
             "register_agent" => self.tool_register(args, auth),

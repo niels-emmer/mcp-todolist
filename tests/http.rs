@@ -1,6 +1,5 @@
-// Integration tests for the HTTP layer: rate limiter, client-IP resolution,
-// and the auth gate. These exercise the real `RateLimiter` and the real
-// `client_ip` logic — no mocks.
+// Integration tests for the rate limiter. These exercise the real
+// `RateLimiter` — no mocks.
 
 use mcp_todolist::auth::RateLimiter;
 use std::time::Duration;

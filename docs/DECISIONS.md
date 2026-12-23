@@ -11,8 +11,8 @@
   personal agent token. Tokens are opaque 256-bit random values, stored as
   SHA-256 hashes, prefixed `todo_`.
 - **Onboarding**: first run generates a memorable `word-word-word-NN`
-  bootstrap password and prints it to stdout. It stays valid for onboarding
-  more agents and can be rotated with `rotate-bootstrap`.
+  bootstrap password and prints it to stdout. It is one-shot: the first
+  successful `register_agent` consumes it — re-arm with `rotate-bootstrap`.
 - **Admin surface**: CLI subcommands via `docker exec` (no admin MCP tools) to
   keep the attack surface minimal.
 - **Storage**: SQLite (bundled `rusqlite`), WAL mode, single file at
@@ -33,3 +33,16 @@
   `tools/list`; `help` tool and `todo://guide` resource document the workflow.
 - **Container**: multi-stage build, Debian slim runtime, non-root user,
   `/data` volume.
+- **Audit log**: one `audit_log` table in the same SQLite file (included in
+  `backup`). Every MCP tool call and resource read, plus every admin CLI
+  command, records one compact row — timestamp, actor, action, target,
+  outcome, short detail — with no item titles/notes, tokens or bootstrap
+  password (a failed `create_list` records the attempted list name as its
+  target). Protocol handshake calls, unauthenticated `401`s and the
+  `health` probe are not recorded. Kept forever (no pruning); not exposed
+  over MCP, read via the `audit-log` CLI (`--limit` max 1000, `--actor`,
+  `--since` any RFC3339, compared as an instant). `ts` is fixed-width UTC
+  RFC3339 (`…Z`, microseconds) so it also sorts correctly in SQLite.
+  Not tamper-evident: anyone with DB or CLI access can edit it. Best-effort
+  insert so an audit-write failure (visible in container logs) cannot block
+  a tool call.

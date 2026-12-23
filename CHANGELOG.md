@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Audit log: every MCP tool call and resource read, plus admin CLI commands
+  (except `health`), appends one compact row to the new `audit_log` table —
+  timestamp, actor, action, target, outcome and a short detail. Item titles,
+  notes, tokens and the bootstrap password are never recorded. New
+  `audit-log` CLI subcommand (`--limit` max 1000, `--actor`, `--since`)
+  reads it newest first. Not exposed over MCP; included in `backup`.
+
 ## [0.1.3] — 2026-12-23
 
 ### Fixed

@@ -48,7 +48,7 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-CI runs the same three commands.
+CI runs the same three commands plus `cargo audit`.
 
 ## Conventions
 
