@@ -1,0 +1,19 @@
+# Optional override: attach the service to an existing external proxy network
+# (e.g. Traefik, Caddy, nginx-proxy) so a reverse proxy can reach it.
+#
+# Usage:
+#   PROXY_NETWORK=traefik_default docker compose \
+#     -f docker-compose.yml -f docker-compose.proxy.yml up -d
+#
+# The proxy terminates TLS; set TRUST_PROXY=true in the environment so the
+# server honours X-Forwarded-For for rate limiting.
+services:
+  mcp-todolist:
+    networks:
+      - default
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:?set PROXY_NETWORK to the existing external network name}

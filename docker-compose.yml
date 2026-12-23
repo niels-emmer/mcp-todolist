@@ -1,0 +1,25 @@
+services:
+  mcp-todolist:
+    build: .
+    image: mcp-todolist:latest
+    container_name: mcp-todolist
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      BIND_ADDR: "0.0.0.0:8080"
+      DB_PATH: "/data/todo.db"
+      # Set to "true" only when behind a trusted reverse proxy.
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      # Comma-separated allowed Host headers (empty = accept any).
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+    volumes:
+      - todo-data:/data
+    healthcheck:
+      test: ["CMD", "/app/mcp-todolist", "health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  todo-data:

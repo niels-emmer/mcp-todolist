@@ -1,0 +1,255 @@
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod mcp;
+pub mod store;
+
+use anyhow::Result;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use clap::{Parser, Subcommand};
+use config::Config;
+use db::Db;
+use mcp::{RequestAuth, TodoServer};
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tower_http::limit::RequestBodyLimitLayer;
+
+#[derive(Parser)]
+#[command(name = "mcp-todolist", version, about = "Agent-first todo list MCP server")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the HTTP MCP server (default).
+    Serve,
+    /// List registered agents.
+    ListAgents,
+    /// Revoke an agent by name.
+    RevokeAgent { name: String },
+    /// Rotate the bootstrap password and print the new one.
+    RotateBootstrap,
+    /// Back up the database to a file using VACUUM INTO.
+    Backup { path: String },
+    /// Probe the local health endpoint (used by the container healthcheck).
+    Health,
+}
+
+#[derive(Clone)]
+struct AppState {
+    db: Db,
+    limiter: Arc<auth::RateLimiter>,
+    trust_proxy: bool,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "mcp_todolist=info,tower_http=warn".into()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let cfg = Config::from_env();
+    let db = Db::open(&cfg.db_path)?;
+
+    match cli.command.unwrap_or(Command::Serve) {
+        Command::Serve => serve(cfg, db).await,
+        Command::ListAgents => {
+            for (id, name, created, revoked) in auth::list_agents(&db)? {
+                println!(
+                    "{id}\t{name}\tcreated={created}\t{}",
+                    match revoked {
+                        Some(r) => format!("revoked={r}"),
+                        None => "active".into(),
+                    }
+                );
+            }
+            Ok(())
+        }
+        Command::RevokeAgent { name } => {
+            if auth::revoke_agent(&db, &name)? {
+                println!("revoked agent '{name}'");
+            } else {
+                println!("no active agent named '{name}'");
+            }
+            Ok(())
+        }
+        Command::RotateBootstrap => {
+            let pw = auth::rotate_bootstrap(&db)?;
+            println!("new bootstrap password: {pw}");
+            Ok(())
+        }
+        Command::Backup { path } => {
+            db.with(|c| {
+                c.execute("VACUUM INTO ?1", rusqlite::params![path])?;
+                Ok(())
+            })?;
+            println!("backup written to {path}");
+            Ok(())
+        }
+        Command::Health => {
+            let addr = cfg.bind;
+            let ok = tokio::task::spawn_blocking(move || {
+                use std::io::{Read, Write};
+                let host = addr.ip().to_string();
+                let port = addr.port();
+                let mut stream = match std::net::TcpStream::connect((host.as_str(), port)) {
+                    Ok(s) => s,
+                    Err(_) => return false,
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let req = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+                if stream.write_all(req.as_bytes()).is_err() {
+                    return false;
+                }
+                let mut buf = String::new();
+                let _ = stream.read_to_string(&mut buf);
+                buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200")
+            })
+            .await
+            .unwrap_or(false);
+            if ok {
+                Ok(())
+            } else {
+                anyhow::bail!("health check failed")
+            }
+        }
+    }
+}
+
+async fn serve(cfg: Config, db: Db) -> Result<()> {
+    // First-run bootstrap password.
+    if let Some(pw) = auth::ensure_bootstrap(&db)? {
+        println!("============================================================");
+        println!("  mcp-todolist first run — bootstrap password:");
+        println!("  {pw}");
+        println!("  Give this to an agent to call register_agent once.");
+        println!("  Rotate later with: mcp-todolist rotate-bootstrap");
+        println!("============================================================");
+    }
+
+    let limiter = Arc::new(auth::RateLimiter::new(cfg.auth_fail_limit));
+    let state = AppState {
+        db: db.clone(),
+        limiter: limiter.clone(),
+        trust_proxy: cfg.trust_proxy,
+    };
+
+    let mut http_cfg = StreamableHttpServerConfig::default()
+        .with_json_response(true)
+        .with_legacy_session_mode(false);
+    if !cfg.allowed_hosts.is_empty() {
+        http_cfg = http_cfg.with_allowed_hosts(cfg.allowed_hosts.clone());
+    } else {
+        http_cfg = http_cfg.disable_allowed_hosts();
+    }
+
+    let session_manager = Arc::new(LocalSessionManager::default());
+    let db_for_service = db.clone();
+    let service = StreamableHttpService::new(
+        move || Ok(TodoServer::new(db_for_service.clone())),
+        session_manager,
+        http_cfg,
+    );
+
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/mcp", axum::routing::any(mcp_handler))
+        .layer(RequestBodyLimitLayer::new(1024 * 1024))
+        .with_state((state, service));
+
+    let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
+    tracing::info!("mcp-todolist listening on {}", cfg.bind);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
+    Ok(())
+}
+
+async fn health() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+type AppStatePair = (
+    AppState,
+    StreamableHttpService<TodoServer, LocalSessionManager>,
+);
+
+async fn mcp_handler(
+    State((state, service)): State<AppStatePair>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    req: axum::extract::Request,
+) -> Response {
+    let ip = client_ip(&headers, addr, state.trust_proxy);
+    if state.limiter.is_blocked(&ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many failed auth attempts").into_response();
+    }
+
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    let auth = match auth::authenticate(&state.db, &token) {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::error!("auth error: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "auth error").into_response();
+        }
+    };
+    match &auth {
+        auth::Auth::Invalid => {
+            state.limiter.record_failure(&ip);
+            return (StatusCode::UNAUTHORIZED, "invalid or missing bearer token").into_response();
+        }
+        _ => state.limiter.record_success(&ip),
+    }
+
+    // Inject the auth context into the request extensions so the MCP handler
+    // can read it from RequestContext::extensions.
+    let mut req = req;
+    req.extensions_mut().insert(RequestAuth(auth.clone()));
+
+    // Forward to the rmcp StreamableHttpService.
+    use tower::Service;
+    let mut svc = service;
+    match svc.call(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("mcp error: {e}")).into_response(),
+    }
+}
+
+fn client_ip(headers: &HeaderMap, addr: SocketAddr, trust_proxy: bool) -> String {
+    if trust_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next() {
+                let first = first.trim();
+                if !first.is_empty() {
+                    return first.to_string();
+                }
+            }
+        }
+    }
+    addr.ip().to_string()
+}
