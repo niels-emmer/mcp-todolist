@@ -70,10 +70,20 @@ one-shot: the first successful `register_agent` consumes it.
 
 ### 3. Register an agent
 
-Point an MCP client at `http://<host>:8080/mcp` with
-`Authorization: Bearer <bootstrap-password>` and call `register_agent` with a
-unique `name`. Store the returned `todo_…` token and use it for all future
-calls.
+The easiest way is to hand the URL and the bootstrap password to an
+MCP-capable agent and let it onboard itself. For example, tell your agent:
+
+> There is a new todo-list MCP server at `http://<host>:8080/mcp`. Please
+> explore it — you will need the one-time password `<bootstrap-password>`.
+
+The agent adds the server, calls `register_agent` with the bootstrap password
+as the bearer token, stores the `todo_…` token it receives, and uses that for
+all future calls.
+
+To do it yourself instead, point an MCP client at
+`http://<host>:8080/mcp` with `Authorization: Bearer <bootstrap-password>`
+and call `register_agent` with a unique `name`. Store the returned `todo_…`
+token and use it for all future calls.
 
 ### 4. Verify
 
