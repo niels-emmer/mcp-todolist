@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-23
+
+### Fixed
+
+- `SIGTERM` now triggers the graceful shutdown (it was Ctrl-C only, so
+  `docker stop` killed the process instead of draining connections).
+
 ## [0.1.2] — 2026-12-23
 
 ### Fixed
