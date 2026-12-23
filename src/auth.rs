@@ -1,7 +1,7 @@
 use crate::db::Db;
 use anyhow::Result;
 use base64::Engine;
-use rand::Rng;
+use rand::RngExt;
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
