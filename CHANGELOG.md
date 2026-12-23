@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-23
+
+### Added
+
+- `docker-compose.lan.yml` — binds the published port to one interface
+  (`LAN_IP`, required) instead of every host interface.
+
 ### Changed
 
 - Dependency bumps: `rand` 0.9 → 0.10 (source change: `use rand::Rng` →
