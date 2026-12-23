@@ -1,0 +1,15 @@
+# Optional override: publish the port on one interface instead of every one.
+#
+# `docker-compose.yml` publishes `8080:8080`, which binds all host interfaces.
+# On a host that also has a public interface, bind the LAN address only:
+#
+#   LAN_IP=192.168.1.50 MCP_PORT=8090 docker compose \
+#     -f docker-compose.yml -f docker-compose.lan.yml up -d
+#
+# `LAN_IP` is required — there is no "bind everything" fallback, because that
+# is the case this file exists to avoid. Set `ALLOWED_HOSTS` to the same
+# address:port so the Host-header allow-list matches what clients send.
+services:
+  mcp-todolist:
+    ports: !override
+      - "${LAN_IP:?set LAN_IP to the LAN interface address}:${MCP_PORT:-8080}:8080"

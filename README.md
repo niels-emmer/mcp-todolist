@@ -117,6 +117,19 @@ the server fails to open the database with a clear error.
 
 Resource: `todo://guide`.
 
+### Binding to the LAN address only
+
+`docker-compose.yml` publishes `8080:8080`, which binds every host interface.
+On a host that also has a public interface, bind the LAN address only:
+
+```sh
+LAN_IP=192.168.1.50 MCP_PORT=8090 \
+  ALLOWED_HOSTS=192.168.1.50:8090 \
+  docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d
+```
+
+`LAN_IP` is required — there is no "bind everything" fallback.
+
 ### Exposing behind a proxy
 
 The server speaks plain HTTP; terminate TLS at your proxy. Attach the container
@@ -159,6 +172,7 @@ mcp-todolist health
 ├── .github/workflows/ # CI
 ├── Dockerfile
 ├── docker-compose.yml
+├── docker-compose.lan.yml
 ├── docker-compose.proxy.yml
 ├── AGENTS.md          # repo playbook for AI agents
 ├── SECURITY.md        # threat model and accepted risks

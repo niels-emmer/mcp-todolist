@@ -10,6 +10,21 @@ docker logs mcp-todolist        # prints the bootstrap password on first run
 The container runs as non-root (uid 10001), stores its database in the
 `todo-data` volume at `/data/todo.db`, and exposes port 8080.
 
+## LAN-only binding
+
+`docker-compose.yml` publishes `8080:8080` on every host interface. On a host
+that also has a public interface, bind the LAN address only:
+
+```sh
+LAN_IP=192.168.1.50 MCP_PORT=8090 \
+  ALLOWED_HOSTS=192.168.1.50:8090 \
+  docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d
+```
+
+`LAN_IP` is required — the override has no "bind everything" fallback.
+Set `ALLOWED_HOSTS` to the same `address:port` so the Host-header allow-list
+matches the `Host` a client sends.
+
 ## Behind a reverse proxy
 
 The server speaks plain HTTP; terminate TLS at the proxy.
