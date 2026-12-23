@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Dependency bumps: `rand` 0.9 → 0.10 (source change: `use rand::Rng` →
+  `use rand::RngExt`, since `random_range`/`fill` moved to the new trait),
+  `sha2` 0.10 → 0.11, `tower-http` 0.6 → 0.7, `base64` 0.22 → 0.23.
+- Build image `rust:1.91-slim` → `rust:1.100-slim`; CI action
+  `actions/checkout` v4 → v7.
+
 ## [0.1.0] — 2026-12-23
 
 ### Added
